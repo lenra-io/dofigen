@@ -386,6 +386,10 @@ impl ParseContext {
                         )?)],
                     });
                 }
+                DockerFileCommand::STOPSIGNAL => {
+                    let stop_signal = instruction.content.trim().parse()?;
+                    self.current_stage(instruction)?.stop_signal = Some(stop_signal);
+                }
                 DockerFileCommand::Unknown(command) => {
                     todo!("Unknown instruction {:?} is not managed yet", command)
                 }

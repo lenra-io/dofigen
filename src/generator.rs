@@ -313,6 +313,19 @@ impl ToString for Security {
     }
 }
 
+impl std::fmt::Display for StopSignal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            StopSignal::Number(number) => write!(f, "{number}"),
+            signal => write!(
+                f,
+                "SIG{}",
+                signal.name().expect("named stop signals must have a name")
+            ),
+        }
+    }
+}
+
 impl ToString for FromContext {
     fn to_string(&self) -> String {
         match self {
@@ -560,6 +573,15 @@ impl DockerfileGenerator for Stage {
 
         // Run
         lines.append(&mut self.run.generate_dockerfile_lines(context)?);
+
+        // Stop signal
+        if let Some(stop_signal) = &self.stop_signal {
+            lines.push(DockerFileLine::Instruction(DockerFileInsctruction {
+                command: DockerFileCommand::STOPSIGNAL,
+                content: stop_signal.to_string(),
+                options: vec![],
+            }));
+        }
 
         context.pop_state();
 

@@ -76,6 +76,7 @@ pub enum DockerFileCommand {
     HEALTHCHECK,
     CMD,
     ENTRYPOINT,
+    STOPSIGNAL,
     Unknown(String),
 }
 
@@ -98,6 +99,7 @@ impl ToString for DockerFileCommand {
             DockerFileCommand::HEALTHCHECK => "HEALTHCHECK".to_string(),
             DockerFileCommand::CMD => "CMD".to_string(),
             DockerFileCommand::ENTRYPOINT => "ENTRYPOINT".to_string(),
+            DockerFileCommand::STOPSIGNAL => "STOPSIGNAL".to_string(),
             DockerFileCommand::Unknown(command) => command.clone(),
         }
     }
@@ -123,6 +125,7 @@ impl FromStr for DockerFileCommand {
             "HEALTHCHECK" => Ok(DockerFileCommand::HEALTHCHECK),
             "CMD" => Ok(DockerFileCommand::CMD),
             "ENTRYPOINT" => Ok(DockerFileCommand::ENTRYPOINT),
+            "STOPSIGNAL" => Ok(DockerFileCommand::STOPSIGNAL),
             _ => Ok(DockerFileCommand::Unknown(string.into())),
         }
     }

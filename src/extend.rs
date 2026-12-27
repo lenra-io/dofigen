@@ -8,6 +8,42 @@ use serde::{Deserialize, de::DeserializeOwned};
 use std::iter;
 use struct_patch::Merge;
 
+/// Parses a Dofigen configuration after validating its stop signals.
+///
+/// Flattened `Option` fields make serde silently ignore deserialization
+/// errors, so an invalid runtime `stopSignal` would otherwise be dropped.
+pub(crate) fn parse_dofigen_extend(input: &str) -> Result<Extend<DofigenPatch>> {
+    validate_stop_signals(input)?;
+    serde_yaml::from_str(input).map_err(Error::from)
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct StopSignalCheck {
+    #[serde(rename = "stopSignal")]
+    stop_signal: Option<StopSignal>,
+}
+
+fn validate_stop_signals(input: &str) -> Result<()> {
+    let value: serde_yaml::Value = serde_yaml::from_str(input).map_err(Error::from)?;
+    let Some(root) = value.as_mapping() else {
+        return Ok(());
+    };
+    serde_yaml::from_value::<StopSignalCheck>(value.clone()).map_err(Error::from)?;
+    let builders = root
+        .get("builders")
+        .or_else(|| root.get("builder"))
+        .and_then(serde_yaml::Value::as_mapping);
+    for stage in builders
+        .into_iter()
+        .flat_map(|builders| builders.values())
+        .filter(|stage| stage.is_mapping())
+    {
+        serde_yaml::from_value::<StopSignalCheck>(stage.clone()).map_err(Error::from)?;
+    }
+    Ok(())
+}
+
 #[cfg(feature = "permissive")]
 type VecType<T> = OneOrMany<T>;
 
@@ -100,14 +136,14 @@ impl Resource {
     where
         T: DeserializeOwned,
     {
-        Ok(
-            serde_yaml::from_str(self.load_resource_content(context)?.as_str()).map_err(|err| {
-                Error::Custom(format!(
-                    "Could not deserialize resource {:?}: {}",
-                    self, err
-                ))
-            })?,
-        )
+        let content = self.load_resource_content(context)?;
+        validate_stop_signals(&content)?;
+        Ok(serde_yaml::from_str(content.as_str()).map_err(|err| {
+            Error::Custom(format!(
+                "Could not deserialize resource {:?}: {}",
+                self, err
+            ))
+        })?)
     }
 }
 

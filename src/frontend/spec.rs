@@ -4,7 +4,7 @@ use std::time::Duration;
 use buildkit_frontend::oci::*;
 use buildkit_llb::ops::platform::Platform;
 use chrono::{DateTime, Utc};
-use dofigen_lib::{Dofigen, Healthcheck, Port, PortProtocol, User};
+use dofigen_lib::{Dofigen, Healthcheck, Port, PortProtocol, StopSignal, User};
 
 /// OCI label carrying the image creation date (RFC 3339).
 const LABEL_CREATED: &str = "org.opencontainers.image.created";
@@ -54,8 +54,7 @@ impl ImageSpecificationExt for Dofigen {
                 volumes: into_optional_mapped_vec(&self.volume, String::into),
                 exposed_ports: into_optional_mapped_vec(&self.expose, Port::to_exposed_port),
                 healthcheck: self.healthcheck.as_ref().map(to_healthcheck),
-                // The stop signal will be managed in a later phase of Dofigen.
-                stop_signal: None,
+                stop_signal: self.stage.stop_signal.as_ref().and_then(to_oci_signal),
                 ..Default::default()
             }),
 
@@ -64,6 +63,36 @@ impl ImageSpecificationExt for Dofigen {
             history: None,
         }
     }
+}
+
+/// Standard Linux signal names indexed by signal number minus one.
+#[rustfmt::skip]
+const LINUX_SIGNALS: [&str; 31] = [
+    "SIGHUP", "SIGINT", "SIGQUIT", "SIGILL", "SIGTRAP", "SIGABRT", "SIGBUS", "SIGFPE",
+    "SIGKILL", "SIGUSR1", "SIGSEGV", "SIGUSR2", "SIGPIPE", "SIGALRM", "SIGTERM",
+    "SIGSTKFLT", "SIGCHLD", "SIGCONT", "SIGSTOP", "SIGTSTP", "SIGTTIN", "SIGTTOU",
+    "SIGURG", "SIGXCPU", "SIGXFSZ", "SIGVTALRM", "SIGPROF", "SIGWINCH", "SIGIO",
+    "SIGPWR", "SIGSYS",
+];
+
+/// Translates a Dofigen stop signal into its OCI image config representation.
+/// The OCI [`Signal`] type only supports names: numbers 1-31 are mapped to
+/// their standard Linux name, and other numbers yield `None`.
+fn to_oci_signal(stop_signal: &StopSignal) -> Option<Signal> {
+    let number = match stop_signal {
+        StopSignal::Number(number) => number,
+        _ => return serde_yaml::from_str(&stop_signal.to_string()).ok(),
+    };
+    let Some(name) = number
+        .checked_sub(1)
+        .and_then(|number| LINUX_SIGNALS.get(usize::from(number)))
+    else {
+        eprintln!(
+            "Warning: stop signal {stop_signal:?} cannot be represented in the OCI image config"
+        );
+        return None;
+    };
+    serde_yaml::from_str(name).ok()
 }
 
 /// Translates a Dofigen [`Healthcheck`] into its OCI representation.
@@ -256,5 +285,57 @@ mod tests {
         assert_eq!(oci.start_period, Some(Duration::from_secs(10)));
         assert_eq!(oci.start_interval, None);
         assert_eq!(oci.retries, Some(3));
+    }
+
+    #[test]
+    fn stop_signal_translation() {
+        let mut dofigen = Dofigen::default();
+        let platform = Platform::default();
+        for (stop_signal, expected) in [
+            (StopSignal::Term, Signal::SIGTERM),
+            (StopSignal::Usr1, Signal::SIGUSR1),
+            (StopSignal::Number(2), Signal::SIGINT),
+            (StopSignal::Number(9), Signal::SIGKILL),
+            (StopSignal::Number(31), Signal::SIGSYS),
+        ] {
+            dofigen.stage.stop_signal = Some(stop_signal);
+            let spec = dofigen.image_specification(&platform);
+            assert_eq!(
+                spec.config.unwrap().stop_signal,
+                Some(expected),
+                "unexpected translation for {stop_signal:?}"
+            );
+        }
+
+        dofigen.stage.stop_signal = None;
+        assert_eq!(
+            dofigen
+                .image_specification(&platform)
+                .config
+                .unwrap()
+                .stop_signal,
+            None
+        );
+
+        // Signal aliases are normalized, and numbers outside 1-31 cannot be represented.
+        assert_eq!(
+            to_oci_signal(&"SIGIOT".parse().unwrap()),
+            Some(Signal::SIGABRT)
+        );
+        for signal in [
+            StopSignal::Number(0),
+            StopSignal::Number(32),
+            StopSignal::Number(255),
+        ] {
+            dofigen.stage.stop_signal = Some(signal);
+            assert_eq!(
+                dofigen
+                    .image_specification(&platform)
+                    .config
+                    .unwrap()
+                    .stop_signal,
+                None
+            );
+        }
     }
 }
