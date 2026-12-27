@@ -241,6 +241,18 @@
         }
       ]
     },
+    "stopSignal": {
+      "anyOf": [
+        {
+          "$ref": "#/definitions/StopSignal"
+        },
+        {
+          "type": "null",
+          "nullable": true
+        }
+      ],
+      "default": null
+    },
     "tmpfs": {
       "anyOf": [
         {
@@ -1378,6 +1390,18 @@
             }
           ]
         },
+        "stopSignal": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/StopSignal"
+            },
+            {
+              "type": "null",
+              "nullable": true
+            }
+          ],
+          "default": null
+        },
         "tmpfs": {
           "anyOf": [
             {
@@ -1440,6 +1464,20 @@
           ]
         },
         {}
+      ]
+    },
+    "StopSignal": {
+      "title": "StopSignal",
+      "description": "A signal name (lowercase or uppercase with a SIG prefix) or a signal number (0-255)",
+      "oneOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "integer",
+          "maximum": 255,
+          "minimum": 0
+        }
       ]
     },
     "TmpFs": {

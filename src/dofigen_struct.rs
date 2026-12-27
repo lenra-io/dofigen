@@ -3,8 +3,8 @@ use crate::deserialize::*;
 use crate::json_schema::optional_string_or_number_schema;
 #[cfg(feature = "json_schema")]
 use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
-use std::{collections::HashMap, path::PathBuf};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use std::{collections::HashMap, path::PathBuf, str::FromStr};
 use struct_patch::Patch;
 use url::Url;
 
@@ -194,6 +194,12 @@ pub struct Stage {
     #[patch(name = "RunPatch", attribute(serde(flatten)))]
     #[serde(flatten)]
     pub run: Run,
+
+    /// The signal sent to the container to exit
+    /// See https://docs.docker.com/reference/dockerfile/#stopsignal
+    #[serde(rename = "stopSignal", skip_serializing_if = "Option::is_none")]
+    #[patch(attribute(serde(rename = "stopSignal")))]
+    pub stop_signal: Option<StopSignal>,
 }
 
 /// Represents a run command
@@ -892,6 +898,112 @@ pub enum Network {
 pub enum Security {
     Sandbox,
     Insecure,
+}
+
+macro_rules! stop_signals {
+    ($($variant:ident => $name:literal),+ $(,)?) => {
+        /// Represents a Docker STOPSIGNAL value
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+        pub enum StopSignal {
+            $($variant,)+
+            Number(u8),
+        }
+
+        const STOP_SIGNALS: &[(&str, StopSignal)] = &[$(($name, StopSignal::$variant)),+];
+    };
+}
+
+#[rustfmt::skip]
+stop_signals!(
+    Abrt => "ABRT", Alrm => "ALRM", Bus => "BUS", Chld => "CHLD", Cont => "CONT", Fpe => "FPE",
+    Hup => "HUP", Ill => "ILL", Int => "INT", Io => "IO", Kill => "KILL", Pipe => "PIPE",
+    Prof => "PROF", Pwr => "PWR", Quit => "QUIT", Segv => "SEGV", Stkflt => "STKFLT",
+    Stop => "STOP", Sys => "SYS", Term => "TERM", Trap => "TRAP", Tstp => "TSTP",
+    Ttin => "TTIN", Ttou => "TTOU", Urg => "URG", Usr1 => "USR1", Usr2 => "USR2",
+    Vtalrm => "VTALRM", Winch => "WINCH", Xcpu => "XCPU", Xfsz => "XFSZ",
+);
+
+impl StopSignal {
+    /// The uppercase signal name, without the `SIG` prefix.
+    pub(crate) fn name(&self) -> Option<&'static str> {
+        STOP_SIGNALS
+            .iter()
+            .find(|(_, signal)| *signal == *self)
+            .map(|(name, _)| *name)
+    }
+}
+
+impl FromStr for StopSignal {
+    type Err = crate::Error;
+
+    fn from_str(value: &str) -> crate::Result<Self> {
+        let value = value.trim();
+        if let Ok(number) = value.parse::<u8>() {
+            return Ok(StopSignal::Number(number));
+        }
+        let name = value.to_uppercase();
+        let name = name.strip_prefix("SIG").unwrap_or(&name);
+        // Signal aliases accepted by Docker are normalized to their canonical name.
+        let name = match name {
+            "CLD" => "CHLD",
+            "IOT" => "ABRT",
+            "POLL" => "IO",
+            "UNUSED" => "SYS",
+            name => name,
+        };
+        STOP_SIGNALS
+            .iter()
+            .find(|(signal, _)| *signal == name)
+            .map(|(_, stop_signal)| *stop_signal)
+            .ok_or_else(|| crate::Error::Custom(format!("Invalid stop signal: '{value}'")))
+    }
+}
+
+impl Serialize for StopSignal {
+    fn serialize<S: Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+        match self {
+            StopSignal::Number(number) => serializer.serialize_u8(*number),
+            signal => serializer.serialize_str(&signal.name().unwrap().to_ascii_lowercase()),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum StopSignalValue {
+    Number(u8),
+    Name(String),
+}
+
+impl<'de> Deserialize<'de> for StopSignal {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+        match StopSignalValue::deserialize(deserializer)? {
+            StopSignalValue::Number(number) => Ok(StopSignal::Number(number)),
+            StopSignalValue::Name(name) => name.parse().map_err(serde::de::Error::custom),
+        }
+    }
+}
+
+#[cfg(feature = "json_schema")]
+impl JsonSchema for StopSignal {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "StopSignal".into()
+    }
+
+    fn schema_id() -> std::borrow::Cow<'static, str> {
+        concat!(module_path!(), "::StopSignal").into()
+    }
+
+    fn json_schema(_generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        schemars::json_schema!({
+            "title": "StopSignal",
+            "description": "A signal name (lowercase or uppercase with a SIG prefix) or a signal number (0-255)",
+            "oneOf": [
+                { "type": "string" },
+                { "type": "integer", "minimum": 0, "maximum": 255 },
+            ],
+        })
+    }
 }
 
 ///////////////// Enum Patches //////////////////

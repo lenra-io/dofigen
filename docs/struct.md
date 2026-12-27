@@ -71,6 +71,7 @@ It extends the [Run](#run) structure.
 | `env` | map<string, string> | The environment variables of the stage. See [Dockerfile reference](https://docs.docker.com/reference/dockerfile/#env). |
 | `copy` | [CopyResource](#copyresource) or [CopyResource](#copyresource)[] | The copy instructions of the stage. See [Dockerfile reference](https://docs.docker.com/reference/dockerfile/#copy) and [Dockerfile reference](https://docs.docker.com/reference/dockerfile/#add). |
 | `root` | [Run](#run) | The run instructions of the stage as root user. |
+| `stopSignal` | string or number | The signal sent to the container to exit. Accepts a lowercase signal name (e.g. `term`), an uppercase `SIG`-prefixed name (e.g. `SIGTERM`), or a signal number (0-255). See [Dockerfile reference](https://docs.docker.com/reference/dockerfile/#stopsignal). |
 
 ## FromContext
 

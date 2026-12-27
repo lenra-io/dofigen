@@ -476,9 +476,7 @@ impl DofigenContext {
     /// );
     /// ```
     pub fn parse_from_string(&mut self, input: &str) -> Result<Dofigen> {
-        self.merge_extended_image(
-            serde_yaml::from_str(input).map_err(|err| Error::Deserialize(err))?,
-        )
+        self.merge_extended_image(crate::extend::parse_dofigen_extend(input)?)
     }
 
     /// Parse an Dofigen from an IO stream.
@@ -574,9 +572,12 @@ impl DofigenContext {
     /// );
     /// ```
     pub fn parse_from_reader<R: Read>(&mut self, reader: R) -> Result<Dofigen> {
-        self.merge_extended_image(
-            serde_yaml::from_reader(reader).map_err(|err| Error::Deserialize(err))?,
-        )
+        let mut input = String::new();
+        let mut reader = reader;
+        reader
+            .read_to_string(&mut input)
+            .map_err(|err| Error::Custom(format!("Could not read the Dofigen input: {err}")))?;
+        self.parse_from_string(&input)
     }
 
     /// Parse an Dofigen from a Resource (File or Url)
