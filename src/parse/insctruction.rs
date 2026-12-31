@@ -235,12 +235,31 @@ impl ParseContext {
                     self.add_copy(&instruction, copy_resource.into())?;
                 }
                 DockerFileCommand::WORKDIR => {
+                    let has_root_run = self
+                        .current_root
+                        .as_ref()
+                        .is_some_and(|root| !root.is_empty());
+                    let has_root_user = self.current_root.is_some();
                     let stage = self.current_stage(&instruction)?;
-                    if stage.workdir.is_none() {
-                        stage.workdir = Some(instruction.content.clone());
-                    } else {
-                        todo!("Many WORKDIR instructions in the same stage are not managed yet");
+                    // The generator always writes WORKDIR before the COPY and RUN
+                    // instructions of a stage. Split the stage when a WORKDIR would
+                    // otherwise move before some of them, or when the stage already
+                    // has a workdir since a stage only supports one.
+                    let must_split = stage.workdir.is_some()
+                        || !stage.copy.is_empty()
+                        || !stage.run.is_empty()
+                        || stage.root.as_ref().is_some_and(|root| !root.is_empty())
+                        || has_root_run;
+                    if must_split {
+                        self.split_current_stage()?;
+                        if has_root_user {
+                            // Splitting applies the pending root run to the previous
+                            // stage, keep the root user for the next instructions.
+                            self.current_root = Some(Run::default());
+                        }
                     }
+                    let stage = self.current_stage(&instruction)?;
+                    stage.workdir = Some(instruction.content.clone());
                 }
                 DockerFileCommand::ENV => {
                     let path = self.get_current_message_path(line);
@@ -2031,6 +2050,275 @@ mod tests {
         }
     }
 
+    mod workdir {
+        use super::*;
+        use crate::GenerationContext;
+
+        fn dockerfile(instructions: &[(DockerFileCommand, &str)]) -> DockerFile {
+            DockerFile {
+                lines: instructions
+                    .iter()
+                    .map(|(command, content)| {
+                        DockerFileLine::Instruction(DockerFileInsctruction {
+                            command: command.clone(),
+                            content: content.to_string(),
+                            options: vec![],
+                        })
+                    })
+                    .collect(),
+            }
+        }
+
+        #[test]
+        fn single() {
+            let dofigen = Dofigen::from_dockerfile(
+                dockerfile(&[
+                    (DockerFileCommand::FROM, "ubuntu:25.04"),
+                    (DockerFileCommand::WORKDIR, "/app"),
+                ]),
+                None,
+            )
+            .unwrap();
+
+            assert!(dofigen.builders.is_empty());
+            assert_eq_sorted!(dofigen.stage.workdir, Some("/app".to_string()));
+        }
+
+        #[test]
+        fn single_between_env_and_copy() {
+            let dofigen = Dofigen::from_dockerfile(
+                dockerfile(&[
+                    (DockerFileCommand::FROM, "ubuntu:25.04"),
+                    (DockerFileCommand::ARG, "X=1"),
+                    (DockerFileCommand::ENV, "Y=2"),
+                    (DockerFileCommand::WORKDIR, "/app"),
+                    (DockerFileCommand::COPY, "file.txt ./"),
+                    (DockerFileCommand::RUN, "echo hello"),
+                ]),
+                None,
+            )
+            .unwrap();
+
+            // ARG, ENV and a leading WORKDIR are emitted before COPY and RUN by
+            // the generator, so this stage must not be split.
+            assert!(dofigen.builders.is_empty());
+            assert_eq_sorted!(dofigen.stage.workdir, Some("/app".to_string()));
+            assert_eq!(dofigen.stage.copy.len(), 1);
+            assert_eq_sorted!(dofigen.stage.run.run, vec!["echo hello".to_string()]);
+        }
+
+        #[test]
+        fn after_copy() {
+            let dofigen = Dofigen::from_dockerfile(
+                dockerfile(&[
+                    (DockerFileCommand::FROM, "ubuntu:25.04"),
+                    (DockerFileCommand::COPY, "file.txt ./"),
+                    (DockerFileCommand::WORKDIR, "/app"),
+                ]),
+                None,
+            )
+            .unwrap();
+
+            assert_eq!(dofigen.builders.len(), 1);
+            let builder = &dofigen.builders["runtime-builder-1"];
+            assert_eq!(builder.copy.len(), 1);
+            assert_eq!(builder.workdir, None);
+            assert_eq!(
+                dofigen.stage.from,
+                FromContext::FromBuilder("runtime-builder-1".to_string())
+            );
+            assert!(dofigen.stage.copy.is_empty());
+            assert_eq_sorted!(dofigen.stage.workdir, Some("/app".to_string()));
+        }
+
+        #[test]
+        fn after_run() {
+            let dofigen = Dofigen::from_dockerfile(
+                dockerfile(&[
+                    (DockerFileCommand::FROM, "ubuntu:25.04"),
+                    (DockerFileCommand::RUN, "echo build"),
+                    (DockerFileCommand::WORKDIR, "/app"),
+                ]),
+                None,
+            )
+            .unwrap();
+
+            assert_eq!(dofigen.builders.len(), 1);
+            let builder = &dofigen.builders["runtime-builder-1"];
+            assert_eq_sorted!(builder.run.run, vec!["echo build".to_string()]);
+            assert_eq!(builder.workdir, None);
+            assert_eq!(
+                dofigen.stage.from,
+                FromContext::FromBuilder("runtime-builder-1".to_string())
+            );
+            assert!(dofigen.stage.run.is_empty());
+            assert_eq_sorted!(dofigen.stage.workdir, Some("/app".to_string()));
+        }
+
+        #[test]
+        fn many() {
+            let dofigen = Dofigen::from_dockerfile(
+                dockerfile(&[
+                    (DockerFileCommand::FROM, "ubuntu:25.04"),
+                    (DockerFileCommand::WORKDIR, "/one"),
+                    (DockerFileCommand::WORKDIR, "/two"),
+                    (DockerFileCommand::WORKDIR, "/three"),
+                ]),
+                None,
+            )
+            .unwrap();
+
+            assert_eq!(dofigen.builders.len(), 2);
+            assert_eq_sorted!(
+                dofigen.builders["runtime-builder-1"].workdir,
+                Some("/one".to_string())
+            );
+            let second = &dofigen.builders["runtime-builder-2"];
+            assert_eq!(
+                second.from,
+                FromContext::FromBuilder("runtime-builder-1".to_string())
+            );
+            assert_eq_sorted!(second.workdir, Some("/two".to_string()));
+            assert_eq!(
+                dofigen.stage.from,
+                FromContext::FromBuilder("runtime-builder-2".to_string())
+            );
+            assert_eq_sorted!(dofigen.stage.workdir, Some("/three".to_string()));
+        }
+
+        #[test]
+        fn repeated_workdir_starts_a_new_stage() {
+            let dofigen = Dofigen::from_dockerfile(
+                dockerfile(&[
+                    (DockerFileCommand::FROM, "ubuntu:25.04"),
+                    (DockerFileCommand::WORKDIR, "/app"),
+                    (DockerFileCommand::WORKDIR, "/app"),
+                ]),
+                None,
+            )
+            .unwrap();
+
+            assert_eq!(dofigen.builders.len(), 1);
+            assert_eq_sorted!(
+                dofigen.builders["runtime-builder-1"].workdir,
+                Some("/app".to_string())
+            );
+            assert_eq!(
+                dofigen.stage.from,
+                FromContext::FromBuilder("runtime-builder-1".to_string())
+            );
+            assert_eq_sorted!(dofigen.stage.workdir, Some("/app".to_string()));
+        }
+
+        #[test]
+        fn named_stage_inherited_by_another_stage() {
+            let dofigen = Dofigen::from_dockerfile(
+                dockerfile(&[
+                    (DockerFileCommand::FROM, "ubuntu:25.04 AS base"),
+                    (DockerFileCommand::WORKDIR, "/src"),
+                    (DockerFileCommand::COPY, "app.txt ./"),
+                    (DockerFileCommand::RUN, "echo build"),
+                    (DockerFileCommand::WORKDIR, "/out"),
+                    (DockerFileCommand::FROM, "base AS final"),
+                    (DockerFileCommand::RUN, "echo final"),
+                ]),
+                None,
+            )
+            .unwrap();
+
+            assert_eq!(dofigen.builders.len(), 2);
+            let base_builder = &dofigen.builders["base-builder-1"];
+            assert_eq_sorted!(base_builder.workdir, Some("/src".to_string()));
+            assert_eq!(base_builder.copy.len(), 1);
+            assert_eq_sorted!(base_builder.run.run, vec!["echo build".to_string()]);
+            let base = &dofigen.builders["base"];
+            assert_eq!(
+                base.from,
+                FromContext::FromBuilder("base-builder-1".to_string())
+            );
+            assert_eq_sorted!(base.workdir, Some("/out".to_string()));
+            assert_eq!(
+                dofigen.stage.from,
+                FromContext::FromBuilder("base".to_string())
+            );
+            assert_eq_sorted!(dofigen.stage.run.run, vec!["echo final".to_string()]);
+        }
+
+        #[test]
+        fn after_root_run_keeps_root_user_for_next_run() {
+            let dofigen = Dofigen::from_dockerfile(
+                dockerfile(&[
+                    (DockerFileCommand::FROM, "ubuntu:25.04"),
+                    (DockerFileCommand::USER, "0"),
+                    (DockerFileCommand::RUN, "echo first"),
+                    (DockerFileCommand::WORKDIR, "/app"),
+                    (DockerFileCommand::RUN, "echo second"),
+                ]),
+                None,
+            )
+            .unwrap();
+
+            assert_eq!(dofigen.builders.len(), 1);
+            let builder = &dofigen.builders["runtime-builder-1"];
+            assert_eq_sorted!(
+                builder.root,
+                Some(Run {
+                    run: vec!["echo first".to_string()],
+                    ..Default::default()
+                })
+            );
+            assert!(builder.workdir.is_none());
+            assert_eq!(
+                dofigen.stage.from,
+                FromContext::FromBuilder("runtime-builder-1".to_string())
+            );
+            assert_eq_sorted!(dofigen.stage.workdir, Some("/app".to_string()));
+            assert_eq_sorted!(
+                dofigen.stage.root,
+                Some(Run {
+                    run: vec!["echo second".to_string()],
+                    ..Default::default()
+                })
+            );
+        }
+
+        #[test]
+        fn generated_dockerfile_keeps_workdir_order() {
+            let dofigen = Dofigen::from_dockerfile(
+                dockerfile(&[
+                    (DockerFileCommand::FROM, "ubuntu:25.04"),
+                    (DockerFileCommand::WORKDIR, "/src"),
+                    (DockerFileCommand::COPY, "file.txt ./"),
+                    (DockerFileCommand::RUN, "echo first"),
+                    (DockerFileCommand::WORKDIR, "/app"),
+                    (DockerFileCommand::RUN, "echo second"),
+                ]),
+                None,
+            )
+            .unwrap();
+
+            let generated = GenerationContext::from(dofigen)
+                .generate_dockerfile()
+                .unwrap();
+            let positions: Vec<usize> = [
+                "WORKDIR /src",
+                "COPY",
+                "RUN echo first",
+                "FROM runtime-builder-1 AS runtime",
+                "WORKDIR /app",
+                "RUN echo second",
+            ]
+            .iter()
+            .map(|instruction| {
+                generated.find(instruction).unwrap_or_else(|| {
+                    panic!("Instruction '{instruction}' not found in:\n{generated}")
+                })
+            })
+            .collect();
+
+            assert!(positions.windows(2).all(|pair| pair[0] < pair[1]));
+        }
+    }
     mod expose {
         use super::*;
 
