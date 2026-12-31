@@ -1,6 +1,7 @@
 use crate::{DofigenContext, Error, Result, dofigen_struct::*};
-use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use serde::ser::SerializeStruct;
+use serde::{Deserialize, Serialize, Serializer};
+use std::collections::{BTreeMap, HashMap};
 
 pub(crate) const DOCKER_HUB_HOST: &str = "registry.hub.docker.com";
 pub(crate) const DOCKER_IO_HOST: &str = "docker.io";
@@ -33,7 +34,7 @@ impl ImageName {
     }
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Debug, Deserialize)]
 pub struct LockFile {
     /// The effective Dofigen configuration
     pub effective: String,
@@ -47,6 +48,67 @@ pub struct LockFile {
 
     /// The files used in the Dofigen file for 'extend' fields
     pub resources: HashMap<String, ResourceVersion>,
+}
+
+impl Serialize for LockFile {
+    fn serialize<S>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        let mut state = serializer.serialize_struct("LockFile", 3)?;
+        state.serialize_field("effective", &self.effective)?;
+        state.serialize_field("images", &SortedImages(&self.images))?;
+        state.serialize_field("resources", &SortedResources(&self.resources))?;
+        state.end()
+    }
+}
+
+type ImageMap = HashMap<String, HashMap<String, HashMap<String, HashMap<String, DockerTag>>>>;
+
+/// Serializes the nested image map with its keys sorted at every level.
+struct SortedImages<'a>(&'a ImageMap);
+
+impl Serialize for SortedImages<'_> {
+    fn serialize<S>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        let images = self
+            .0
+            .iter()
+            .map(|(host, namespaces)| {
+                let namespaces = namespaces
+                    .iter()
+                    .map(|(namespace, repositories)| {
+                        let repositories = repositories
+                            .iter()
+                            .map(|(repository, tags)| {
+                                (repository, tags.iter().collect::<BTreeMap<_, _>>())
+                            })
+                            .collect::<BTreeMap<_, _>>();
+                        (namespace, repositories)
+                    })
+                    .collect::<BTreeMap<_, _>>();
+                (host, namespaces)
+            })
+            .collect::<BTreeMap<_, _>>();
+        images.serialize(serializer)
+    }
+}
+
+/// Serializes the resources map with its keys sorted.
+struct SortedResources<'a>(&'a HashMap<String, ResourceVersion>);
+
+impl Serialize for SortedResources<'_> {
+    fn serialize<S>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        self.0
+            .iter()
+            .collect::<BTreeMap<_, _>>()
+            .serialize(serializer)
+    }
 }
 
 impl LockFile {

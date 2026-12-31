@@ -1,6 +1,7 @@
 use crate::deserialize::*;
 #[cfg(feature = "json_schema")]
 use crate::json_schema::optional_string_or_number_schema;
+use crate::serialize::sorted_map;
 #[cfg(feature = "json_schema")]
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -46,12 +47,14 @@ pub struct Dofigen {
     /// See: https://docs.docker.com/build/building/variables/#scoping
     #[patch(name = "HashMapPatch<String, String>")]
     #[cfg_attr(not(feature = "strict"), patch(attribute(serde(alias = "globalArgs"))))]
+    #[serde(serialize_with = "sorted_map")]
     #[serde(skip_serializing_if = "HashMap::is_empty")]
     pub global_arg: HashMap<String, String>,
 
     /// The builder stages of the Dockerfile
     #[patch(name = "HashMapDeepPatch<String, StagePatch>")]
     #[cfg_attr(not(feature = "strict"), patch(attribute(serde(alias = "builder"))))]
+    #[serde(serialize_with = "sorted_map")]
     #[serde(skip_serializing_if = "HashMap::is_empty")]
     // TODO: deprecated. Replace builders by builder
     pub builders: HashMap<String, Stage>,
@@ -130,6 +133,7 @@ pub struct Stage {
     #[cfg_attr(not(feature = "strict"), patch(name = "NestedMap<String>"))]
     #[cfg_attr(feature = "strict", patch(name = "HashMapPatch<String, String>"))]
     #[cfg_attr(not(feature = "strict"), patch(attribute(serde(alias = "labels"))))]
+    #[serde(serialize_with = "sorted_map")]
     #[serde(skip_serializing_if = "HashMap::is_empty")]
     pub label: HashMap<String, String>,
 
@@ -152,6 +156,7 @@ pub struct Stage {
     /// See https://docs.docker.com/reference/dockerfile/#arg
     #[patch(name = "HashMapPatch<String, String>")]
     #[cfg_attr(not(feature = "strict"), patch(attribute(serde(alias = "args"))))]
+    #[serde(serialize_with = "sorted_map")]
     #[serde(skip_serializing_if = "HashMap::is_empty")]
     pub arg: HashMap<String, String>,
 
@@ -159,6 +164,7 @@ pub struct Stage {
     /// See https://docs.docker.com/reference/dockerfile/#env
     #[patch(name = "HashMapPatch<String, String>")]
     #[cfg_attr(not(feature = "strict"), patch(attribute(serde(alias = "envs"))))]
+    #[serde(serialize_with = "sorted_map")]
     #[serde(skip_serializing_if = "HashMap::is_empty")]
     pub env: HashMap<String, String>,
 

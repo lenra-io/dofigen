@@ -32,6 +32,7 @@ mod linter;
 pub mod lock;
 #[cfg(feature = "parse")]
 mod parse;
+mod serialize;
 pub use {
     context::*, deserialize::*, dockerfile_struct::*, dofigen_struct::*, errors::*, extend::*,
     generator::GenerationContext, linter::*,

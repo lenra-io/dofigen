@@ -502,12 +502,13 @@ impl DockerfileGenerator for Stage {
 
         // Env
         if !self.env.is_empty() {
+            let mut keys = self.env.keys().collect::<Vec<&String>>();
+            keys.sort();
             lines.push(DockerFileLine::Instruction(DockerFileInsctruction {
                 command: DockerFileCommand::ENV,
-                content: self
-                    .env
+                content: keys
                     .iter()
-                    .map(|(key, value)| format!("{}=\"{}\"", key, value))
+                    .map(|&key| format!("{}=\"{}\"", key, self.env.get(key).unwrap()))
                     .collect::<Vec<String>>()
                     .join(LINE_SEPARATOR),
                 options: vec![],
