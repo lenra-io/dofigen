@@ -29,26 +29,45 @@ impl Dofigen {
 
 impl ParseContext {
     pub fn parse_dockerignore(&mut self, dockerignore: DockerIgnore) -> Result<()> {
-        if !self.dofigen.ignore.is_empty() {
+        if !self.dofigen.ignore.is_empty() || !self.dofigen.context.is_empty() {
             return Err(Error::Custom(
                 "A .dockerignore have already been parsed by this context".to_string(),
             ));
         }
-        // TODO: If there is a negate pattern with **, then manage context field
-        let ignores: Vec<String> = dockerignore
+        let patterns: Vec<&DockerIgnoreLine> = dockerignore
             .lines
             .iter()
             .filter(|line| {
                 matches!(line, DockerIgnoreLine::Pattern(_))
                     || matches!(line, DockerIgnoreLine::NegatePattern(_))
             })
-            .map(|line| match line {
-                DockerIgnoreLine::Pattern(pattern) => pattern.clone(),
-                DockerIgnoreLine::NegatePattern(pattern) => format!("!{pattern}"),
-                _ => unreachable!(),
-            })
             .collect();
-        self.dofigen.ignore = ignores;
+
+        // A `**` pattern followed by negate patterns is the inclusion form generated
+        // for the `context` field. Without a following negate, keep the previous
+        // behavior so that `**` followed by regular patterns still ignores everything.
+        let has_context_header =
+            matches!(
+                patterns.first(),
+                Some(DockerIgnoreLine::Pattern(pattern)) if pattern == "**"
+            ) && matches!(patterns.get(1), Some(DockerIgnoreLine::NegatePattern(_)));
+        let mut in_context = has_context_header;
+
+        for line in patterns.iter().skip(if has_context_header { 1 } else { 0 }) {
+            match line {
+                DockerIgnoreLine::NegatePattern(pattern) if in_context => {
+                    self.dofigen.context.push(pattern.clone());
+                }
+                DockerIgnoreLine::Pattern(pattern) => {
+                    in_context = false;
+                    self.dofigen.ignore.push(pattern.clone());
+                }
+                DockerIgnoreLine::NegatePattern(pattern) => {
+                    self.dofigen.ignore.push(format!("!{pattern}"));
+                }
+                _ => unreachable!(),
+            }
+        }
         Ok(())
     }
 
